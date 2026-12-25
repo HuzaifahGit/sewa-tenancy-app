@@ -687,7 +687,7 @@ function iso(d) { if (!d) return ''; var p = function (n) { return (n < 10 ? '0'
 function dmy(d) { return d ? d.getDate() + '/' + (d.getMonth() + 1) + '/' + d.getFullYear() : ''; }
 var MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 function fmtDate(d) { return d ? d.getDate() + ' ' + MON[d.getMonth()] + ' ' + d.getFullYear() : '-'; }
-function fmtShort(d) { return d ? d.getDate() + ' ' + MON[d.getMonth()] + (d.getFullYear() !== today().getFullYear() ? ' ' + String(d.getFullYear()).slice(2) : '') : '-'; }
+function fmtShort(d) { return d ? d.getDate() + ' ' + MON[d.getMonth()] + ' ' + String(d.getFullYear()).slice(2) : '-'; }
 function addMonths(d, m) {
   var r = new Date(d.getFullYear(), d.getMonth() + m, 1);
   var last = new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate();
@@ -815,6 +815,51 @@ function dedupe(rows) {
   });
   return out;
 }
+
+/* Every renewal is its own row in the sheet. Tie the rows of one tenancy (same
+   building, unit and names) together so it shows once: the term running today.
+   A signed renewal that hasn't started becomes "upcoming" and hangs off the
+   running term (r.next); older terms are listed inside the deal (r.terms).
+   Terms whose dates overlap are never merged - they may be two units or a
+   typing slip - so both stay visible, marked "check dates". */
+function linkTerms(rows) {
+  var t = today(), groups = {};
+  rows.forEach(function (r) {
+    if (r._phase0 === undefined) { r._phase0 = r.phase; r._outcome0 = r.outcome; }
+    r.phase = r._phase0; r.outcome = r._outcome0;
+    r.next = null; r.lead = null; r.terms = []; r.checkDates = false;
+    if (!r.isRental || r.aborted || !r.start || !r.end || !r.parties) return;
+    var k = [r.residence, r.unit, r.parties].join('|').toLowerCase().replace(/[^a-z0-9|\/]+/g, ' ').replace(/ *([|\/]) */g, '$1').trim();
+    (groups[k] = groups[k] || []).push(r);
+  });
+  Object.keys(groups).forEach(function (k) {
+    var g = groups[k];
+    if (g.length < 2) return;
+    g.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
+    var live = g.filter(function (r) { return r.end >= t; });
+    live.forEach(function (a) {
+      live.forEach(function (b) { if (a !== b && a.start <= b.end && b.start <= a.end) a.checkDates = true; });
+    });
+    var running = live.filter(function (r) { return r.start <= t; });
+    if (running.length === 1) {
+      var cur = running[0];
+      live.forEach(function (r) {
+        if (r === cur || r.start < cur.end) return;
+        r.phase = 'upcoming';
+        if (!cur.next) cur.next = r;
+        if (r.checkDates) cur.checkDates = true;
+      });
+      if (cur.next && !cur.outcome) cur.outcome = 'renewed';
+    }
+    var lead = running[0] || live[0] || g[g.length - 1];
+    g.forEach(function (r) {
+      r.lead = lead;
+      r.terms = g.filter(function (o) { return o !== r; }).reverse();
+    });
+  });
+  return rows;
+}
+function nextText(r) { return r.next ? 'Renewed: ' + (r.next.price != null ? money(r.next.price) + ' ' : '') + 'from ' + fmtShort(r.next.start) : ''; }
 
 /* Free-text notes she keeps in "Further Notice/Status" and "Remarks".
    Plain one-word statuses (renewed, expired, …) aren't notes. */
@@ -1031,6 +1076,7 @@ function attention(r) {
     if (r.outcome === 'moving') return { tone: 'grey', pill: endLabel(r), hint: '' };
     return { tone: 'grey', pill: 'Ended', hint: '' };
   }
+  if (r.phase === 'upcoming') return { tone: 'green', pill: 'Starts ' + fmtShort(r.start), hint: '' };
   if (r.phase === 'sale') return { tone: 'blue', pill: 'Sale', hint: '' };
   return { tone: 'red', pill: 'Aborted', hint: '' };
 }
@@ -1103,12 +1149,14 @@ function leaseCard(r, opts) {
 function listRow(r) {
   var a = attention(r);
   var cls = r.isSale ? 'sale' : (r.phase === 'ended' || r.phase === 'aborted') ? 'dim' : '';
-  var when = r.phase === 'active' || r.phase === 'moving' ? ''
+  var when = r.phase === 'active' || r.phase === 'moving' || r.phase === 'upcoming' ? ''
     : r.isSale ? fmtShort(r.date) : r.end ? 'Ended ' + fmtShort(r.end) : fmtShort(r.date);
   return '<button class="row" data-open="' + r._i + '">' +
     '<div class="avatar ' + cls + '">' + esc(initials(r.residence)) + '</div>' +
     '<div class="main"><div class="l1">' + esc(r.residence) + (r.unit ? ' · ' + esc(r.unit) : '') + '</div>' +
-    '<div class="l2">' + esc([r.landlord, r.tenant].filter(Boolean).join(' → ') || '—') + (when ? ' · ' + when : '') + '</div></div>' +
+    '<div class="l2">' + esc([r.landlord, r.tenant].filter(Boolean).join(' → ') || '—') + (when ? ' · ' + when : '') + '</div>' +
+    (r.next ? '<div class="l2 num" style="color:var(--green)">' + esc((r.next.price != null ? money(r.next.price) + ' ' : 'Next term ') + 'from ' + fmtShort(r.next.start)) + '</div>' : '') +
+    (r.checkDates ? '<div class="l2" style="color:var(--amber)">Check dates</div>' : '') + '</div>' +
     '<div class="side"><div class="amt num">' + (r.price != null ? moneyShort(r.price) : '') + '</div>' +
     '<span class="pill ' + a.tone + '">' + esc(a.short || a.pill) + '</span></div></button>';
 }
@@ -1231,7 +1279,8 @@ function renderHomeSearch() {
   if (!hits.length) h += empty('🔎', 'No matches', 'Try part of the building, owner or tenant name.');
   else {
     var active = hits.filter(function (r) { return r.phase === 'active' || r.phase === 'moving'; });
-    var past = hits.filter(function (r) { return !(r.phase === 'active' || r.phase === 'moving'); });
+    // one line per tenancy: its other terms are listed inside the deal
+    var past = hits.filter(function (r) { return !(r.phase === 'active' || r.phase === 'moving') && !(r.lead && r.lead !== r && hits.indexOf(r.lead) >= 0); });
     if (active.length) h += '<div class="section-head"><h2>Current</h2><span class="sub num">' + active.length + '</span></div><div class="list" style="margin-bottom:18px">' + active.slice(0, 30).map(listRow).join('') + '</div>';
     if (past.length) h += '<div class="section-head"><h2>Past &amp; other</h2><span class="sub num">' + past.length + '</span></div><div class="list">' + past.slice(0, 30).map(listRow).join('') + '</div>' +
       (past.length > 30 ? '<button class="more-btn" id="hqAll">See all ' + hits.length + ' in Tenancies</button>' : '');
@@ -1249,6 +1298,7 @@ document.getElementById('hqClear').onclick = function () { document.getElementBy
 var FILTERS = [
   { id: 'active', label: 'Active', test: function (r) { return r.isRental && (r.phase === 'active' || r.phase === 'moving'); } },
   { id: 'soon', label: 'Ending ≤ 90d', test: function (r) { return r.isRental && (r.phase === 'active' || r.phase === 'moving') && r.daysLeft <= 90; } },
+  { id: 'upcoming', label: 'Renewed, not started', test: function (r) { return r.phase === 'upcoming'; } },
   { id: 'moving', label: 'Expired / ending', test: function (r) { return r.phase === 'moving'; } },
   { id: 'ended', label: 'Past', test: function (r) { return r.phase === 'ended'; } },
   { id: 'sale', label: 'Sales', test: function (r) { return r.isSale && !r.aborted; } },
@@ -1315,7 +1365,7 @@ function buildingInfo(name) {
    NOTES – everything she wrote in Remarks / Further Notice
    ============================================================ */
 var NOTE_FILTERS = [
-  { id: 'active', label: 'Active leases', test: function (r) { return r.phase === 'active' || r.phase === 'moving'; } },
+  { id: 'active', label: 'Active leases', test: function (r) { return r.phase === 'active' || r.phase === 'moving' || r.phase === 'upcoming'; } },
   { id: 'all', label: 'All', test: function () { return true; } }
 ];
 STATE.noteFilter = 'active'; STATE.nq = '';
@@ -1338,7 +1388,7 @@ function renderNotes() {
     h = '<div class="result-note num">' + list.length + (list.length === 1 ? ' note' : ' notes') + '</div><div class="list">' +
       list.slice(0, 150).map(function (r) {
         var a = attention(r);
-        var when = r.end ? (r.phase === 'active' || r.phase === 'moving' ? 'Ends ' : 'Ended ') + fmtShort(r.end) : fmtShort(r.date);
+        var when = r.phase === 'upcoming' ? 'Starts ' + fmtShort(r.start) : r.end ? (r.phase === 'active' || r.phase === 'moving' ? 'Ends ' : 'Ended ') + fmtShort(r.end) : fmtShort(r.date);
         return '<button class="note-item" data-open="' + r._i + '"><div class="h"><b>' + esc(r.residence) + (r.unit ? ' · ' + esc(r.unit) : '') + '</b><span class="num">' + esc(when) + '</span></div>' +
           '<div class="who">' + esc([r.landlord, r.tenant].filter(Boolean).join(' → ')) + ' · <span class="t-' + (a.tone === 'accent' ? 'green' : a.tone === 'grey' ? '' : a.tone) + '">' + esc(a.short || a.pill) + '</span></div>' +
           '<div class="txt">' + notesOf(r).map(function (n) { return '<span class="lab">' + n.label + '</span>' + esc(n.text); }).join('') + '</div></button>';
@@ -1659,7 +1709,7 @@ function otherCurrentDeals(r, role, name) {
   var key = nameTokens(name).join(' ');
   if (!key) return [];
   return STATE.rows.filter(function (o) {
-    return o !== r && o.isRental && (o.phase === 'active' || o.phase === 'moving') &&
+    return o !== r && o.isRental && (o.phase === 'active' || o.phase === 'moving' || o.phase === 'upcoming') &&
       nameTokens(role === 'landlord' ? o.landlord : o.tenant).join(' ') === key;
   }).sort(function (a, b) { return (b.residence === r.residence) - (a.residence === r.residence) || a.end - b.end; });
 }
@@ -1814,7 +1864,18 @@ function openDetail(r) {
       '<div style="font-size:12.5px;color:var(--muted);margin-top:2px">Notice is 2 months before the end – your reminder date.</div></div>';
   }
 
+  if (r.next) h += '<div class="card-hint t-green" style="margin:0 6px 14px">' + ICON.check + esc(nextText(r)) + '</div>';
   if (a.hint) h += '<div class="card-hint t-' + (a.tone === 'accent' ? 'green' : a.tone) + '" style="margin:0 6px 14px">' + (ICON[a.icon] || '') + esc(a.hint) + '</div>';
+
+  if (r.checkDates) h += '<div class="card-hint t-amber" style="margin:0 6px 14px">' + ICON.alert + 'These dates overlap another row for the same names. If they are two units, add the unit numbers; if not, one row needs correcting.</div>';
+  if (r.terms.length) {
+    var termRow = function (o) {
+      return '<button class="row" data-open="' + o._i + '"><div class="main"><div class="l1 num">' + fmtShort(o.start) + ' \u2013 ' + fmtShort(o.end) + '</div>' +
+        '<div class="l2">' + (o.start > t ? 'Next term' : o.end < t ? 'Previous term' : 'Current term') + (o.checkDates ? ' \u00b7 <span class="t-amber">check dates</span>' : '') + '</div></div>' +
+        '<div class="side"><div class="amt num">' + (o.price != null ? money(o.price) : '') + '</div></div></button>';
+    };
+    h += '<div class="group-label">Other terms of this tenancy</div><div class="list" style="margin-bottom:18px">' + r.terms.map(termRow).join('') + '</div>';
+  }
 
   contactRowLease = r;
   h += '<div class="group">' + contactRow('Landlord', r.landlord, r.landlordPhone, r.landlordEmail, 'landlord') + contactRow(r.isSale ? 'Buyer' : 'Tenant', r.tenant, r.tenantPhone, r.tenantEmail, 'tenant') + '</div>' +
@@ -1943,6 +2004,7 @@ function applyLocal(r, patch) {
   var n = enrich(raw);
   n._i = r._i; n.dupes = r.dupes;
   STATE.rows[r._i] = n;
+  linkTerms(STATE.rows);
   return n;
 }
 function afterSave() {
@@ -2496,7 +2558,7 @@ function load(quiet) {
   loading = true;
   var rb = document.getElementById('refreshBtn'); rb.classList.add('spin');
   return api('getData').then(function (d) {
-    STATE.rows = dedupe(d.rows.map(enrich));
+    STATE.rows = linkTerms(dedupe(d.rows.map(enrich)));
     STATE.rows.forEach(function (r, i) { r._i = i; });
     STATE.settings = d.settings || {};
     STATE.sheetUrl = d.sheetUrl || '';

@@ -61,6 +61,16 @@
     start: '', tenure: '', end: '', notice: '', status: 'sale', remarks: 'SPA signed', aborted: false };
   add(sale);
 
+  // One tenancy with several terms: old, running, renewed – plus a doubtful duplicate of the renewal.
+  function term(name, parties, from, months, price, status) {
+    var st = addMonths(today, from), en = addDays(addMonths(st, months), -1);
+    add({ residence: name, date: dmy(addDays(st, -20)), type: 'R', price: money(price), parties: parties, start: dmy(st), tenure: String(months / 12),
+      end: dmy(en), notice: dmy(addMonths(en, -2)), status: status, remarks: '', aborted: false });
+  }
+  term('Test Renewed', 'Owner A/Tenant A', -35, 12, 4000, 'renewed'); term('Test Renewed', 'Owner A/Tenant A', -23, 24, 4500, 'renewed'); term('Test Renewed', 'Owner A/Tenant A', 1, 12, 5000, 'renewed');
+  term('Test Doubtful', 'Owner B/Tenant B', -23, 24, 4500, 'renewed'); term('Test Doubtful', 'Owner B/Tenant B', 1, 12, 5000, 'renewed'); term('Test Doubtful', 'Owner B/Tenant B', 1, 24, 5000, '');
+  term('Test Two Units', 'Owner C/Tenant C', -6, 12, 3000, ''); term('Test Two Units', 'Owner C/Tenant C', -3, 12, 3100, '');
+
   var settings = { calendar: true, weeklyEmail: false, lastSync: new Date().toISOString() };
 
   function find(ref) {

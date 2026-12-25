@@ -250,7 +250,9 @@ function writeFields_(sh, c, r, rec) {
   var date = function (k) {
     if (rec[k] === undefined) return;
     var d = toDate_(rec[k]);
-    set(k, d || rec[k] || '', d && !/[dy]/i.test(fmt(k)) ? 'd/m/yyyy' : null);
+    // Always day-first: a copied month-first format would show 4 Nov as 11/4,
+    // which is then read back (by her and by the app) as 11 April.
+    set(k, d || rec[k] || '', d && !/^(\[[^\]]*\])*d/i.test(fmt(k)) ? 'd/m/yyyy' : null);
   };
   set('residence', rec.residence);
   date('date');
@@ -269,7 +271,7 @@ function writeFields_(sh, c, r, rec) {
   if (rec.tenure !== undefined && c.tenure) {
     var tc = sh.getRange(r, c.tenure);
     if (/\//.test(String(rec.tenure))) tc.setNumberFormat('@').setValue(String(rec.tenure));
-    else tc.setValue(rec.tenure === '' ? '' : Number(rec.tenure));
+    else tc.setNumberFormat('General').setValue(rec.tenure === '' ? '' : Number(rec.tenure)); // a copied date format would show 1 as 12/31
   }
   date('end');
   date('notice');
