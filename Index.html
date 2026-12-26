@@ -754,6 +754,21 @@ function tenureCell(months) {
   return months % 12 === 0 ? String(months / 12) : months + '/12';
 }
 
+/* When to remind her:
+     1 month lease   - 2 weeks in
+     2 month lease   - 1 month in
+     3 months or more - 2 months before the end
+   A lease whose start is after its end is a typing slip, not a short lease. */
+function isShortLease(start, end, months) { return !!(start && end && end > start && months <= 2); }
+function noticeFor(start, end, months) {
+  if (!end) return null;
+  if (!isShortLease(start, end, months)) return addMonths(end, -2);
+  var d = months === 1 ? addDays(start, 14) : addMonths(start, 1);
+  return d < end ? d : end;
+}
+/* "Renewed" by the owner without her: nothing for her to follow up. */
+var OWNER_RENEWED = /own(er)?\s*(self\s*)?renew|self\s*(renew|extension)|\bw(ith)?\s*owner|direct/i;
+
 var STATE = { rows: [], settings: {}, sheetUrl: '', loaded: false, tab: 'today', filter: 'active', q: '', limit: 60 };
 
 function enrich(raw) {
@@ -783,8 +798,13 @@ function enrich(raw) {
   r.isRental = r.type === 'R';
   r.isSale = r.type === 'S';
   r.months = monthsOf(r);
-  r.noticeDate = r.end ? addMonths(r.end, -2) : null;
+  r.short = isShortLease(r.start, r.end, r.months);
+  r.noticeDate = noticeFor(r.start, r.end, r.months);
   r.daysLeft = r.end ? daysBetween(t, r.end) : null;
+  // up to 3 months: stay quiet until the reminder date itself
+  r.brief = r.short || !!(r.start && r.end && r.end > r.start && r.months === 3);
+  r.pastNotice = r.end ? (r.brief ? t >= r.noticeDate : r.daysLeft <= 60) : false;
+  r.dueSoon = r.end ? (r.brief ? r.pastNotice : r.daysLeft <= 90) : false;
 
   // phase: what the agent cares about right now
   if (r.aborted) r.phase = 'aborted';
@@ -806,9 +826,11 @@ function dedupe(rows) {
     var k = [r.residence, r.parties, iso(r.start), iso(r.end)].join('|').toLowerCase().replace(/\s+/g, ' ');
     var prev = byKey[k];
     if (!prev) { r.dupes = []; byKey[k] = r; out.push(r); return; }
+    // a red (aborted) copy never hides a copy that isn't red
+    if (r.aborted && !prev.aborted) { prev.dupes.push({ row: r.row, residence: r.raw.residence, parties: r.raw.parties }); return; }
     // keep the later row, but take the most informative status/remarks
     r.dupes = prev.dupes.concat([{ row: prev.row, residence: prev.raw.residence, parties: prev.raw.parties }]);
-    if (!r.status && prev.status) { r.status = prev.status; r.outcome = prev.outcome; r.phase = prev.phase; }
+    if (!r.status && prev.status && !prev.aborted) { r.status = prev.status; r.outcome = prev.outcome; r.phase = prev.phase; }
     if (!r.remarks && prev.remarks) r.remarks = prev.remarks;
     out[out.indexOf(prev)] = r; byKey[k] = r;
   });
@@ -855,6 +877,12 @@ function linkTerms(rows) {
       r.lead = lead;
       r.terms = g.filter(function (o) { return o !== r; }).reverse();
     });
+  });
+  // She writes "renewed" on the new lease too. With no later lease entered after
+  // it, its own ending is still undecided, so it needs a reminder like any other.
+  rows.forEach(function (r) {
+    if (!r.isRental || r.outcome !== 'renewed' || !r.end || r.end < t || OWNER_RENEWED.test(r.status)) return;
+    if (!r.terms.some(function (o) { return o.start >= r.end; })) r.outcome = '';
   });
   return rows;
 }
@@ -982,6 +1010,8 @@ function templates() {
 }
 function fillTemplate(text, r, role) {
   var name = role === 'owner' ? r.landlord : r.tenant;
+  // a 1-2 month lease isn't "2 months" from its end: say the date instead
+  if (r.short) text = text.replace(/in approximately 2 months?['\u2019]?s? time/gi, 'on {end}');
   return text.replace(/\{name\}/gi, name || '')
     .replace(/\{building\}/gi, r.residence || '')
     .replace(/\{unit\}/gi, r.unit || '')
@@ -999,7 +1029,7 @@ function waMessageLink(r, role) {
 function messagesDue() {
   var out = [];
   STATE.rows.forEach(function (r) {
-    if (!r.isRental || r.phase !== 'active' || r.outcome || r.daysLeft == null || r.daysLeft > MSG_WINDOW_DAYS) return;
+    if (!r.isRental || r.phase !== 'active' || r.outcome || r.daysLeft == null || (r.brief ? !r.pastNotice : r.daysLeft > MSG_WINDOW_DAYS)) return;
     ['owner', 'tenant'].forEach(function (role) {
       var name = role === 'owner' ? r.landlord : r.tenant;
       if (name && !msgSent(r, role)) out.push({ r: r, role: role, name: name });
@@ -1065,8 +1095,8 @@ function attention(r) {
   }
   if (r.phase === 'active') {
     if (r.outcome === 'renewed') return { tone: 'green', pill: 'Renewed', word: 'Renewed', hint: '', icon: '' };
-    if (r.daysLeft <= 60) return { tone: 'red', pill: countdown(r.daysLeft) + ' left', word: 'Notice date passed', hint: 'Past the 2-month notice – confirm renewal', icon: 'alert' };
-    if (r.daysLeft <= 90) return { tone: 'amber', pill: countdown(r.daysLeft) + ' left', word: 'Renewal due soon', hint: 'Start renewal talk with landlord & tenant', icon: 'chat' };
+    if (r.pastNotice) return { tone: 'red', pill: countdown(r.daysLeft) + ' left', word: r.short ? 'Ask about renewal' : 'Notice date passed', hint: r.short ? 'Short lease, past halfway – ask if they will renew' : 'Past the 2-month notice – confirm renewal', icon: 'alert' };
+    if (r.dueSoon) return { tone: 'amber', pill: countdown(r.daysLeft) + ' left', word: 'Renewal due soon', hint: 'Start renewal talk with landlord & tenant', icon: 'chat' };
     return { tone: 'accent', pill: countdown(r.daysLeft) + ' left', word: 'Active', hint: '', icon: '' };
   }
   if (r.phase === 'ended') {
@@ -1176,7 +1206,7 @@ function renderToday() {
   var active = rows.filter(function (r) { return r.isRental && (r.phase === 'active' || r.phase === 'moving'); });
   var act = rows.filter(function (r) {
     if (!r.isRental) return false;
-    if (r.phase === 'active' && !r.outcome && r.daysLeft <= 90) return true;
+    if (r.phase === 'active' && !r.outcome && r.dueSoon) return true;
     if (r.phase === 'ended' && !r.outcome && r.end && daysBetween(r.end, t) <= 45) return true;
     return false;
   }).sort(function (a, b) { return a.end - b.end; });
@@ -1192,7 +1222,7 @@ function renderToday() {
   fees.sort(function (a, b) { return a.due - b.due; });
   var later = active.filter(function (r) { return r.daysLeft > 90; });
   var rent = active.reduce(function (s, r) { return s + (r.price || 0); }, 0);
-  var urgent = act.filter(function (r) { return r.daysLeft == null || r.daysLeft <= 60; }).length;
+  var urgent = act.filter(function (r) { return r.daysLeft == null || r.daysLeft < 0 || r.pastNotice; }).length;
 
   var h = '';
   var st = STATE.settings || {};
@@ -1860,7 +1890,7 @@ function openDetail(r) {
       '<div>End<b>' + fmtShort(r.end) + '</b></div></div>' +
       // notice label sits under its own dot, kept clear of the edges
       '<div class="tl-notice num"><div style="left:clamp(48px,' + pos(r.noticeDate) + ',calc(100% - 48px))">Notice ' + fmtShort(r.noticeDate) + '</div></div>' +
-      '<div style="font-size:12.5px;color:var(--muted);margin-top:2px">Notice is 2 months before the end – your reminder date.</div></div>';
+      '<div style="font-size:12.5px;color:var(--muted);margin-top:2px">' + (r.short ? 'Short lease: you are reminded about halfway.' : 'Notice is 2 months before the end – your reminder date.') + '</div></div>';
   }
 
   if (r.next) h += '<div class="card-hint t-green" style="margin:0 6px 14px">' + ICON.check + esc(nextText(r)) + '</div>';
@@ -2098,7 +2128,7 @@ function formState() {
   var end = start && months ? addDays(addMonths(start, months), -1) : null;
   return {
     type: type, residence: g('fRes'), unit: g('fUnit'), price: g('fPrice'), landlord: g('fLand'), landlordPhone: g('fLandP'),
-    tenant: g('fTen'), tenantPhone: g('fTenP'), landlordEmail: g('fLandE'), tenantEmail: g('fTenE'), start: start, months: months, end: end, notice: end ? addMonths(end, -2) : null,
+    tenant: g('fTen'), tenantPhone: g('fTenP'), landlordEmail: g('fLandE'), tenantEmail: g('fTenE'), start: start, months: months, end: end, notice: noticeFor(start, end, months),
     date: g('fDate') ? parseDate(g('fDate')) : null, fee: g('fFee'), feeCollected: document.getElementById('fFeeC').checked, remarks: g('fRem')
   };
 }
@@ -2131,7 +2161,7 @@ function wireForm(v) {
     if (s.type === 'R') {
       calc.innerHTML = s.end
         ? '<div><div class="k">Lease ends</div><div class="v num">' + fmtDate(s.end) + '</div></div><div><div class="k">Notice / reminder</div><div class="v num">' + fmtDate(s.notice) + '</div></div>'
-        : '<div style="grid-column:1/3;font-size:14px;color:var(--accent-text)">Pick a start date – the end date and the 2-month notice date are worked out for you.</div>';
+        : '<div style="grid-column:1/3;font-size:14px;color:var(--accent-text)">Pick a start date – the end date and the reminder date are worked out for you.</div>';
     }
     var hint = document.getElementById('fBldgHint');
     var b = STATE.rows.some(function (x) { return x.raw.residence === s.residence; }) ? buildingInfo(s.residence) : '';
@@ -2455,7 +2485,7 @@ function openSettings() {
     '<div class="kv toggle-row"><span>Monday email summary</span><label class="switch"><input type="checkbox" id="sMail"' + (s.weeklyEmail ? ' checked' : '') + '><span></span></label></div>' +
     '</div>' +
     '<div class="settings-note">Calendar reminders go to a calendar called <b>Tenancy Reminders</b> in your Google Calendar, at 9am:' +
-    '<ol><li>3 months before a lease ends – start renewal talk</li><li>2 months before – notice deadline</li><li>1 week before – lease ends</li><li>12 months into a 2-year lease – collect 2nd-year fee</li></ol>' +
+    '<ol><li>3 months before a lease ends – start renewal talk</li><li>2 months before – notice deadline (1–2 month leases: halfway instead)</li><li>1 week before – lease ends</li><li>12 months into a 2-year lease – collect 2nd-year fee</li></ol>' +
     '<p style="margin:8px 0 0">They pop up on your iPhone once your Google account is added in <b>Settings › Calendar › Accounts</b>. Changes you make in the sheet are picked up every morning.</p></div>' +
     '<div class="actions"><button class="btn secondary" id="sSync">' + ICON.renew + 'Sync calendar now</button></div>' +
     '<div class="settings-note" style="text-align:center">' + (last ? 'Last synced ' + fmtDate(last) + ', ' + last.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'Not synced yet') + '</div>' +

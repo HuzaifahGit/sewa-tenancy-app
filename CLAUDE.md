@@ -17,8 +17,15 @@ iPhone-friendly Google Apps Script web app on top of her Google Sheet
 `npx @google/clasp push --force` then create a deployment. The deployment ID, live URL and sheet ID are in `PRIVATE_NOTES.md` / `Config.gs` (both git-ignored).
 
 ## Sheet rules (from the agent)
-- Reminders count down to END date; notice = 2 months before end.
-- "Expired" on a lease not yet ended = did not renew. Red rows = aborted. Column N "X" = ignore.
+- Reminders count down to END date; notice = 2 months before end. Short leases (her rule):
+  1 month = 2 weeks in, 2 months = 1 month in, 3 months or more = 2 months before end
+  (`noticeFor` in Index.html, `noticeDate_` in Code.gs - keep both the same).
+- Each renewal is its own row; `linkTerms` ties the terms of one tenancy together. She writes
+  "renewed" on the NEW lease too: it only counts as settled when a later lease is in the sheet
+  (exception: renewed directly by the owner).
+- Always write dates day-first; always read display values (sheet locale is month-first).
+- "Expired" on a lease not yet ended = did not renew. Red rows = aborted. If one copy is red and another
+  isn't, the one that isn't counts. (Column N "X" = ignore: asked for, not built.)
 - Parties written "Landlord/Tenant". Column E = commission. 2-year leases: remind 2nd-year fee.
 - App-added columns: Unit No., Landlord/Tenant Phone & Email, Fee (RM), Fee Collected,
   2nd Year Fee Collected, App ID, Owner/Tenant Msg Sent.

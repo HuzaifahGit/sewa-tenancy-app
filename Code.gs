@@ -541,23 +541,58 @@ function splitParties_(p) {
   return { landlord: p.slice(0, i).trim(), tenant: p.slice(i + 1).trim() };
 }
 
-/** Active rental leases with a future end date. */
+/** Length in whole months, from the dates. 0 when the dates are missing or reversed. */
+function months_(start, end) {
+  if (!start || !end || end <= start) return 0;
+  return Math.max(1, Math.round(((end - start) / 86400000 + 1) / 30.44));
+}
+
+/** Reminder date: 1 month lease = 2 weeks in, 2 months = 1 month in,
+ *  anything longer = 2 months before the end. Same rule as noticeFor() in the app. */
+function noticeDate_(start, end) {
+  var m = months_(start, end);
+  if (m !== 1 && m !== 2) return addMonths_(end, -2);
+  var d = m === 1 ? addDays_(start, 14) : addMonths_(start, 1);
+  return d < end ? d : end;
+}
+
+// "Renewed" by the owner without her: nothing for her to follow up.
+var OWNER_RENEWED = /own(er)?\s*(self\s*)?renew|self\s*(renew|extension)|\bw(ith)?\s*owner|direct/i;
+
+/**
+ * Rental leases with a future end date that still need reminders.
+ * Copies of the same lease count once (the lowest row). A lease is settled when
+ * a later lease for the same building, unit and names is in the sheet;
+ * "renewed" on the newest lease alone doesn't settle it.
+ */
 function activeLeases_() {
   var data = getData();
   var t = today_();
-  var out = [];
-  data.rows.forEach(function (r) {
+  var groups = {}, unique = {}, keys = [];
+  data.rows.forEach(function (r, i) {
     if (r.aborted) return;
-    if (String(r.type).toUpperCase() !== 'R') return;
+    if (String(r.type).trim().toUpperCase() !== 'R') return;
     var end = toDate_(r.end);
-    if (!end || end < addDays_(t, -1)) return;
-    var start = toDate_(r.start);
-    var oc = outcome_(r.status);
-    if (oc === 'renewed' || oc === 'aborted') return;
-    r._end = end; r._start = start; r._outcome = oc;
-    out.push(r);
+    if (!end) return;
+    r._end = end; r._start = toDate_(r.start); r._outcome = outcome_(r.status);
+    if (r._outcome === 'aborted') return;
+    var who = [r.residence, r.unit, r.parties].join('|').toLowerCase()
+      .replace(/[^a-z0-9|\/]+/g, ' ').replace(/ *([|\/]) */g, '$1').trim();
+    r._group = r._start && r.parties ? who : '#' + i;
+    var k = r._start ? [r.residence, r.parties, +r._start, +end].join('|').toLowerCase().replace(/\s+/g, ' ') : '#' + i;
+    var prev = unique[k];
+    if (!prev) keys.push(k);
+    else if (!r.status && prev.status) { r.status = prev.status; r._outcome = prev._outcome; }
+    unique[k] = r;
   });
-  return out;
+  var rows = keys.map(function (k) { return unique[k]; });
+  rows.forEach(function (r) { (groups[r._group] = groups[r._group] || []).push(r); });
+  return rows.filter(function (r) {
+    if (r._end < addDays_(t, -1)) return false;
+    if (r._outcome === 'moving') return true;
+    if (r._outcome === 'renewed' && OWNER_RENEWED.test(r.status)) return false;
+    return !groups[r._group].some(function (o) { return o !== r && o._start && o._start >= r._end; });
+  });
 }
 
 function label_(r) {
@@ -588,7 +623,7 @@ function syncCalendarSafe_() {
 /**
  * Makes the "Tenancy Reminders" calendar match the sheet:
  *   3 months before end  - start renewal talks
- *   2 months before end  - tenant notice deadline
+ *   2 months before end  - tenant notice deadline (1-2 month leases: halfway)
  *   1 week before end    - lease ends next week
  *   12 months into a 2-year lease - collect 2nd-year fee
  * Leases where the tenant isn't renewing only keep the move-out event.
@@ -630,8 +665,10 @@ function syncCalendar() {
     if (r._outcome === 'moving') {
       add('end', r._end, '🚚 Tenant moving out: ' + name);
     } else {
-      add('talk', addMonths_(r._end, -3), '🔔 Start renewal talk: ' + name);
-      add('notice', addMonths_(r._end, -2), '⚠️ Notice deadline: ' + name);
+      var m = months_(r._start, r._end);
+      var brief = m === 1 || m === 2;
+      if (m === 0 || m > 3) add('talk', addMonths_(r._end, -3), '🔔 Start renewal talk: ' + name);
+      add('notice', noticeDate_(r._start, r._end), (brief ? '⚠️ Short lease, ask about renewal: ' : '⚠️ Notice deadline: ') + name);
       add('end', addDays_(r._end, -7), '📅 Lease ends in 1 week: ' + name);
     }
     if (r._start && /^2(\.0)?$/.test(String(r.tenure).trim()) &&
@@ -679,6 +716,8 @@ function removeAllEvents_() {
 function weeklyDigest() {
   var t = today_();
   var rows = activeLeases_().filter(function (r) {
+    var m = months_(r._start, r._end);
+    if (r._outcome !== 'moving' && m >= 1 && m <= 3) return noticeDate_(r._start, r._end) <= addDays_(t, 7);
     return (r._end - t) / 86400000 <= 90;
   }).sort(function (a, b) { return a._end - b._end; });
   if (!rows.length) return;
@@ -688,6 +727,7 @@ function weeklyDigest() {
     var days = Math.round((r._end - t) / 86400000);
     var p = splitParties_(r.parties);
     var state = r._outcome === 'moving' ? 'Not renewing - find new tenant'
+      : /^[12]$/.test(months_(r._start, r._end)) ? 'Short lease - ask about renewal'
       : days <= 60 ? 'Notice date passed - confirm renewal'
       : 'Start renewal talk';
     return '<tr><td style="padding:8px 12px;border-bottom:1px solid #eee"><b>' + r.residence +
@@ -699,7 +739,7 @@ function weeklyDigest() {
 
   var html = '<div style="font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:14px">' +
     '<h2 style="margin:0 0 4px">This week\'s renewals</h2>' +
-    '<p style="color:#666;margin:0 0 16px">' + rows.length + ' tenancies end in the next 90 days.</p>' +
+    '<p style="color:#666;margin:0 0 16px">' + rows.length + ' tenancies to follow up.</p>' +
     '<table style="border-collapse:collapse;width:100%">' + lines + '</table>' +
     '<p style="margin-top:16px"><a href="' + ScriptApp.getService().getUrl() + '">Open Sewa</a></p></div>';
 

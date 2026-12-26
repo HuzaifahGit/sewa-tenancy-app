@@ -10,7 +10,7 @@ the link on an iPhone and "Add to Home Screen" to use it like an app.
 
 ## What it does
 - **Today** – tenancies coming up for renewal, counted down to the end date
-  (the notice date is 2 months before), plus 2nd-year fees due on 2-year leases.
+  (the notice date is 2 months before, or halfway for 1-2 month leases), plus 2nd-year fees due on 2-year leases.
 - **Tenancies** – every deal, searchable, with Expired / Early termination /
   Aborted labels. Tap to open, swipe down to close; press and hold a name to
   edit the landlord/tenant name, phone and email in place.

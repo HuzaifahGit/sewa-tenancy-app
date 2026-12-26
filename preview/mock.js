@@ -71,6 +71,19 @@
   term('Test Doubtful', 'Owner B/Tenant B', -23, 24, 4500, 'renewed'); term('Test Doubtful', 'Owner B/Tenant B', 1, 12, 5000, 'renewed'); term('Test Doubtful', 'Owner B/Tenant B', 1, 24, 5000, '');
   term('Test Two Units', 'Owner C/Tenant C', -6, 12, 3000, ''); term('Test Two Units', 'Owner C/Tenant C', -3, 12, 3100, '');
 
+  // Short leases (reminded halfway) and "renewed" written on the newest lease.
+  function exact(name, from, to, status) {
+    var st = addDays(today, from), en = addDays(today, to);
+    add({ residence: name, date: dmy(addDays(st, -20)), type: 'R', price: money(2000), parties: 'Owner S/Tenant S', start: dmy(st), tenure: '2/12',
+      end: dmy(en), notice: '', status: status, remarks: '', aborted: false });
+  }
+  exact('Short 2m early', -20, 40, 'short renewal'); exact('Short 2m halfway', -35, 25, 'short renewal');
+  exact('Short 1m early', -5, 25, ''); exact('Short 1m halfway', -16, 14, 'renewed');
+  exact('Three months early', -10, 81, ''); exact('Three months due', -40, 51, '');
+  exact('Owner direct', -340, 25, 'Renewed w owner directly'); exact('Renewed alone', -310, 55, 'renewed');
+  exact('Start after end', 216, 215, '');
+  exact('Red copy', -35, 25, 'short renewal'); exact('Red copy', -35, 25, 'short renewal'); rows[rows.length - 1].aborted = true;
+
   var settings = { calendar: true, weeklyEmail: false, lastSync: new Date().toISOString() };
 
   function find(ref) {
