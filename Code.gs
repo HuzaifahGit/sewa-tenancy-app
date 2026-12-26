@@ -201,28 +201,32 @@ function toDate_(s) {
 }
 
 /**
- * Finds the sheet row for a record. Rows can move if she inserts or sorts,
- * so we trust the App ID first, then check the expected row still holds the
- * same deal, then search by residence + landlord/client.
+ * Finds the sheet row for a record. Rows move when she inserts or sorts, and
+ * copying a row copies its App ID, so an old lease and its renewal can share one
+ * ID. Candidates are the rows with the ID (or, failing that, the same building
+ * and names); among those the same lease dates win, then the expected row.
  */
 function findRow_(sh, c, ref) {
-  var lastRow = sh.getLastRow();
-  if (ref.id && c.id) {
-    var ids = sh.getRange(2, c.id, lastRow - 1, 1).getDisplayValues();
-    for (var i = 0; i < ids.length; i++) if (ids[i][0] === ref.id) return i + 2;
-  }
-  var same = function (r) {
-    var res = sh.getRange(r, c.residence).getDisplayValue().trim();
-    var par = sh.getRange(r, c.parties).getDisplayValue().trim();
-    return res === ref.residence && par === ref.parties;
+  var n = sh.getLastRow() - 1;
+  var col = function (k) {
+    return n > 0 && c[k] ? sh.getRange(2, c[k], n, 1).getDisplayValues().map(function (v) { return v[0].trim(); }) : [];
   };
-  if (ref.row >= 2 && ref.row <= lastRow && same(ref.row)) return ref.row;
-  var res = sh.getRange(2, c.residence, lastRow - 1, 1).getDisplayValues();
-  var par = sh.getRange(2, c.parties, lastRow - 1, 1).getDisplayValues();
-  for (var k = 0; k < res.length; k++) {
-    if (res[k][0].trim() === ref.residence && par[k][0].trim() === ref.parties) return k + 2;
-  }
-  throw new Error('Could not find this record in the sheet. It may have been deleted - pull to refresh.');
+  var day = function (s) { var d = toDate_(String(s || '').trim()); return d ? +d : 0; };
+  var ids = col('id'), res = col('residence'), par = col('parties'), start = col('start'), end = col('end');
+  var hasDates = ref.start !== undefined || ref.end !== undefined;
+  var pick = function (test) {
+    var best = 0, bestScore = -1;
+    for (var i = 0; i < n; i++) {
+      if (!test(i)) continue;
+      var score = (hasDates && day(start[i]) === day(ref.start) && day(end[i]) === day(ref.end) ? 2 : 0) + (i + 2 === ref.row ? 1 : 0);
+      if (score > bestScore) { best = i + 2; bestScore = score; }
+    }
+    return best;
+  };
+  var r = (ref.id && pick(function (i) { return ids[i] === ref.id; })) ||
+    pick(function (i) { return res[i] === ref.residence && par[i] === ref.parties; });
+  if (!r) throw new Error('Could not find this record in the sheet. It may have been deleted - pull to refresh.');
+  return r;
 }
 
 /** Copies of the same lease elsewhere in the sheet (she keeps a working copy

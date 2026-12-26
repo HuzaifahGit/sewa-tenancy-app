@@ -24,7 +24,8 @@ iPhone-friendly Google Apps Script web app on top of her Google Sheet
   "renewed" on the NEW lease too: it only counts as settled when a later lease is in the sheet
   (exception: renewed directly by the owner).
 - Always write dates day-first; always read display values (sheet locale is month-first).
-- "Expired" on a lease not yet ended = did not renew. Red rows = aborted. If one copy is red and another
+- "Expired" on a lease not yet ended = did not renew. Red rows = aborted, but she also
+  uses red on a copied row as her own "checkout to do later" mark: leave those alone. If one copy is red and another
   isn't, the one that isn't counts. (Column N "X" = ignore: asked for, not built.)
 - Parties written "Landlord/Tenant". Column E = commission. 2-year leases: remind 2nd-year fee.
 - App-added columns: Unit No., Landlord/Tenant Phone & Email, Fee (RM), Fee Collected,
@@ -40,3 +41,5 @@ iPhone-friendly Google Apps Script web app on top of her Google Sheet
 ## Open
 - Is the shared sheet her real working sheet or a copy? (unanswered)
 - Offered, not accepted: reorder sheet columns; native iOS app.
+- Copying a row copies its App ID, so an old lease and its renewal can share one. `findRow_`
+  therefore matches ID + lease dates, not ID alone.

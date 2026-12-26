@@ -2019,7 +2019,7 @@ function openDetail(r) {
   });
 }
 function bind(id, fn) { var el = document.getElementById(id); if (el) el.onclick = fn; }
-function refOf(r) { return { row: r.row, id: r.id, residence: r.raw.residence, parties: r.raw.parties, dupes: r.dupes || [] }; }
+function refOf(r) { return { row: r.row, id: r.id, residence: r.raw.residence, parties: r.raw.parties, start: r.raw.start, end: r.raw.end, dupes: r.dupes || [] }; }
 
 /* Apply a change to the on-screen copy right away, so the app feels instant. */
 function applyLocal(r, patch) {
